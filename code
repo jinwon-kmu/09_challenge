@@ -1,0 +1,135 @@
+// Arduino pin assignment
+#define PIN_LED  9
+#define PIN_TRIG 12
+#define PIN_ECHO 13
+
+// configurable parameters
+#define SND_VEL 346.0     // sound velocity at 24 celsius degree (unit: m/sec)
+#define INTERVAL 25       // sampling interval (unit: msec)
+#define PULSE_DURATION 10 // ultra-sound Pulse Duration (unit: usec)
+#define _DIST_MIN 100     // minimum distance to be measured (unit: mm)
+#define _DIST_MAX 300     // maximum distance to be measured (unit: mm)
+
+#define TIMEOUT ((INTERVAL / 2) * 1000.0) // maximum echo waiting time (unit: usec)
+#define SCALE (0.001 * 0.5 * SND_VEL)     // coefficent to convert duration to distance
+
+#define _EMA_ALPHA 0.5   // EMA weight of new sample (range: 0 to 1)
+                          // Setting EMA to 1 effectively disables EMA filter.
+
+#define MED_N 3   // N값
+
+float med_data[MED_N]; // N값만큼의 크기를 가지는 med_data 배열 생성
+int med_index = 0;
+
+// global variables
+unsigned long last_sampling_time;   // unit: msec
+float dist_prev = _DIST_MAX;        // Distance last-measured
+float dist_ema;                     // EMA distance
+
+void setup() {
+  // initialize GPIO pins
+  pinMode(PIN_LED,OUTPUT);
+  pinMode(PIN_TRIG,OUTPUT);
+  pinMode(PIN_ECHO,INPUT);
+  digitalWrite(PIN_TRIG, LOW);
+
+  // initialize serial port
+  Serial.begin(57600);
+}
+
+void loop() {
+  
+  float dist_raw, dist_filtered;
+  
+  // wait until next sampling time. 
+  // millis() returns the number of milliseconds since the program started. 
+  // will overflow after 50 days.
+  if (millis() < last_sampling_time + INTERVAL)
+    return;
+
+  // get a distance reading from the USS
+  dist_raw = USS_measure(PIN_TRIG,PIN_ECHO);
+
+// 미디안 관련 추가
+
+if (dist_raw >= _DIST_MIN && dist_raw <= _DIST_MAX){ //초음파 센서에 노이즈가 너무 심해, raw data 오염이 심각해서 임의로 추가함
+  med_data[med_index] = dist_raw; //raw data를 미디안 계산용 배열에 저장
+  med_index = (med_index + 1) % MED_N; // 인덱슬를 한칸씩 옮김
+}
+float dist_median = getMedian(); //미디안 계산
+
+
+  // Modify the below if-else statement to implement the range filter
+  if ((dist_raw == 0.0) || (dist_raw > _DIST_MAX)) {
+      dist_filtered = dist_prev;
+  } else if (dist_raw < _DIST_MIN) {
+      dist_filtered = dist_prev;
+  } else {    // In desired Range
+      dist_filtered = dist_raw;
+      dist_prev = dist_raw;
+  }
+
+  // Modify the below line to implement the EMA equation
+  dist_ema = _EMA_ALPHA * dist_filtered + (1 - _EMA_ALPHA) * dist_ema ;
+  //alpha 값이 낮아질수록 이전 측정값의 가중치가 증가. alpha값이 커질수록 측정값이 민감해지나 오차 커짐
+
+  // output the distance to the serial port
+  Serial.print("Min:");   Serial.print(_DIST_MIN);
+  Serial.print(",raw:"); Serial.print(min(dist_raw, _DIST_MAX + 100));
+  //Serial.print(",filtered:");  Serial.print(min(dist_filtered, _DIST_MAX + 100));
+  Serial.print(",ema:");  Serial.print(min(dist_ema, _DIST_MAX + 100));
+  Serial.print(",median:"); Serial.print(min(dist_median, _DIST_MAX + 100));
+  Serial.print(",Max:");  Serial.print(_DIST_MAX);
+
+
+  Serial.println("");
+
+  // do something here
+  if ((dist_raw < _DIST_MIN) || (dist_raw > _DIST_MAX))
+    digitalWrite(PIN_LED, 1);       // LED OFF
+  else
+    digitalWrite(PIN_LED, 0);       // LED ON
+
+  // update last sampling time
+  last_sampling_time += INTERVAL;
+}
+
+
+float getMedian() { //미디안 함수 시작
+  
+  float temp[MED_N];
+  for (int i = 0; i < MED_N; i++) temp[i] = med_data[i];
+
+  // 정렬 알고리즘 사용
+  for (int i = 1; i < MED_N; i++) {
+    float key = temp[i];
+    int j = i - 1;
+    while (j >= 0 && temp[j] > key) {
+      temp[j + 1] = temp[j];
+      j--;
+    }
+    temp[j + 1] = key;
+  }
+  return (MED_N % 2) ? temp[MED_N/2] : (temp[MED_N/2 - 1] + temp[MED_N/2]) / 2.0; //N값이 홀수이면 중간값 사용, 짝수면 중앙 2개값의 평균 사용
+} //미디안 함수 끝
+
+
+// get a distance reading from USS. return value is in millimeter.
+float USS_measure(int TRIG, int ECHO)
+{
+  digitalWrite(TRIG, HIGH);
+  delayMicroseconds(PULSE_DURATION);
+  digitalWrite(TRIG, LOW);
+  
+  return pulseIn(ECHO, HIGH, TIMEOUT) * SCALE; // unit: mm
+
+  // Pulse duration to distance conversion example (target distance = 17.3m)
+  // - pulseIn(ECHO, HIGH, timeout) returns microseconds (음파의 왕복 시간)
+  // - 편도 거리 = (pulseIn() / 1,000,000) * SND_VEL / 2 (미터 단위)
+  //   mm 단위로 하려면 * 1,000이 필요 ==>  SCALE = 0.001 * 0.5 * SND_VEL
+  //
+  // - 예, pusseIn()이 100,000 이면 (= 0.1초, 왕복 거리 34.6m)
+  //        = 100,000 micro*sec * 0.001 milli/micro * 0.5 * 346 meter/sec
+  //        = 100,000 * 0.001 * 0.5 * 346
+  //        = 17,300 mm  ==> 17.3m
+}
